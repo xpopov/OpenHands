@@ -15,6 +15,7 @@ type UseUnifiedGitDiffConfig = {
    * from git objects) instead of the working-tree-vs-base diff.
    */
   commit?: string;
+  baseRef?: string;
 };
 
 export const useUnifiedGitDiff = (config: UseUnifiedGitDiffConfig) => {
@@ -57,6 +58,7 @@ export const useUnifiedGitDiff = (config: UseUnifiedGitDiffConfig) => {
         conversationUrl,
         sessionApiKey,
         absoluteFilePath,
+        ...(config.baseRef ? [config.baseRef] : []),
       ];
 
   return useQuery({
@@ -70,6 +72,7 @@ export const useUnifiedGitDiff = (config: UseUnifiedGitDiffConfig) => {
         sessionApiKey,
         absoluteFilePath,
         config.commit,
+        config.baseRef,
       );
     },
     enabled: config.enabled && (!isDeleted || !!config.commit),

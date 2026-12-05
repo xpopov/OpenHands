@@ -7,7 +7,7 @@ import { useRuntimeIsReady } from "#/hooks/use-runtime-is-ready";
 import { getGitPath } from "#/utils/get-git-path";
 import type { GitChange } from "#/api/open-hands.types";
 
-export const useUnifiedGetGitChanges = () => {
+export const useUnifiedGetGitChanges = (baseRef?: string) => {
   const { conversationId } = useConversationId();
   const { data: conversation } = useActiveConversation();
   const [orderedChanges, setOrderedChanges] = React.useState<GitChange[]>([]);
@@ -31,6 +31,7 @@ export const useUnifiedGetGitChanges = () => {
       conversationUrl,
       sessionApiKey,
       gitPath,
+      ...(baseRef ? [baseRef] : []),
     ],
     queryFn: async () => {
       if (!conversationId) throw new Error("No conversation ID");
@@ -40,6 +41,7 @@ export const useUnifiedGetGitChanges = () => {
         conversationUrl,
         sessionApiKey,
         gitPath,
+        baseRef,
       );
     },
     retry: false,

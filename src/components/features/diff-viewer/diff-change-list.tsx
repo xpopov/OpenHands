@@ -14,13 +14,18 @@ export interface DiffChangeListProps {
    * the working-tree diff.
    */
   commit?: string;
+  baseRef?: string;
 }
 
 /**
  * Single-open accordion of file diffs. Expanding one path collapses the
  * previously open one (same behavior as the Commits list).
  */
-export function DiffChangeList({ changes, commit }: DiffChangeListProps) {
+export function DiffChangeList({
+  changes,
+  commit,
+  baseRef,
+}: DiffChangeListProps) {
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
 
   return (
@@ -31,6 +36,7 @@ export function DiffChangeList({ changes, commit }: DiffChangeListProps) {
           path={change.path}
           type={change.status}
           commit={commit}
+          baseRef={baseRef}
           isExpanded={expandedPath === change.path}
           onToggle={() =>
             setExpandedPath((prev) =>

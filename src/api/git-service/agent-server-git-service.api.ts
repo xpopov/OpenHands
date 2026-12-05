@@ -103,12 +103,14 @@ class AgentServerGitService {
     conversationUrl: string | null | undefined,
     sessionApiKey: string | null | undefined,
     path: string,
+    baseRef?: string,
   ): Promise<GitChange[]> {
     const active = getActiveBackend().backend;
 
     if (active.kind === "cloud" && conversationId) {
       const params = new URLSearchParams();
       params.set("path", toAbsoluteRuntimePath(path));
+      if (baseRef) params.set("ref", baseRef);
       const data = await callCloudProxy<AgentServerGitChange[]>({
         backend: active,
         method: "GET",
@@ -129,17 +131,17 @@ class AgentServerGitService {
       }));
     }
 
-    // No `ref`: let the server auto-detect the base (origin branch /
-    // merge-base), so changes the agent has already committed still show
-    // up. `ref: "HEAD"` would go blank after every `git commit` — and the
-    // cloud-proxy branch above already omits `ref`.
-    const changes = await new RemoteWorkspace(
+    // The Changes view keeps committed work visible; Uncommitted opts into HEAD.
+    const workspace = new RemoteWorkspace(
       getAgentServerClientOptions({
         conversationId,
         conversationUrl,
         sessionApiKey,
       }),
-    ).gitChanges(path);
+    );
+    const changes = baseRef
+      ? await workspace.gitChanges(path, { ref: baseRef })
+      : await workspace.gitChanges(path);
 
     if (!Array.isArray(changes)) {
       throw new Error(
@@ -227,6 +229,7 @@ class AgentServerGitService {
     sessionApiKey: string | null | undefined,
     path: string,
     commit?: string,
+    baseRef?: string,
   ): Promise<GitChangeDiff> {
     if (commit) {
       // Per-commit diff: both sides come from git objects on the server,
@@ -246,6 +249,7 @@ class AgentServerGitService {
     if (active.kind === "cloud" && conversationId) {
       const params = new URLSearchParams();
       params.set("path", toAbsoluteRuntimePath(path));
+      if (baseRef) params.set("ref", baseRef);
       const diff = await callCloudProxy<GitChangeDiff & { diff?: string }>({
         backend: active,
         method: "GET",
@@ -258,15 +262,19 @@ class AgentServerGitService {
       } as GitChangeDiff;
     }
 
-    // No `ref` for the same reason as getGitChanges: the base must match
-    // the one the change list was computed against.
-    const diff = (await new RemoteWorkspace(
+    // Use the same comparison base as the corresponding change list.
+    const workspace = new RemoteWorkspace(
       getAgentServerClientOptions({
         conversationId,
         conversationUrl,
         sessionApiKey,
       }),
-    ).gitDiff(path)) as GitChangeDiff & { diff?: string };
+    );
+    const diff = (
+      baseRef
+        ? await workspace.gitDiff(path, { ref: baseRef })
+        : await workspace.gitDiff(path)
+    ) as GitChangeDiff & { diff?: string };
 
     return {
       modified: diff.modified ?? "",
