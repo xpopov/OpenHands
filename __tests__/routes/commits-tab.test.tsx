@@ -118,6 +118,48 @@ describe("Commits Tab", () => {
     expect(screen.getByTestId("uncommitted-changes-row")).toBeInTheDocument();
   });
 
+  it("loads only HEAD changes and uses HEAD for an expanded uncommitted file", async () => {
+    const user = userEvent.setup();
+    getGitCommitsSpy.mockResolvedValue({
+      commits: [makeCommit()],
+      hasMore: false,
+    });
+    getGitChangesSpy.mockImplementation(
+      async (_id, _url, _key, _path, baseRef) =>
+        baseRef === "HEAD"
+          ? [{ path: "pending.ts", status: "M" }]
+          : [{ path: "already-committed.ts", status: "M" }],
+    );
+    // Keep the editor loading: this regression covers request routing, not Monaco.
+    const getDiff = vi
+      .spyOn(AgentServerGitService, "getGitChangeDiff")
+      .mockReturnValue(new Promise(() => {}));
+
+    try {
+      render(<GitCommits />, { wrapper });
+      await screen.findByTestId("uncommitted-changes-count");
+      await user.click(screen.getByTestId("uncommitted-changes-row-toggle"));
+      expect(await screen.findByText("pending.ts")).toBeInTheDocument();
+      expect(
+        screen.queryByText("already-committed.ts"),
+      ).not.toBeInTheDocument();
+      await user.click(screen.getByTestId("collapse"));
+
+      await waitFor(() =>
+        expect(getDiff).toHaveBeenCalledWith(
+          "c1",
+          conversation.conversation_url,
+          conversation.session_api_key,
+          "/workspace/project/pending.ts",
+          undefined,
+          "HEAD",
+        ),
+      );
+    } finally {
+      getDiff.mockRestore();
+    }
+  });
+
   it("shows Uncommitted alone when there are working-tree changes but no commits", async () => {
     // Arrange
     getGitCommitsSpy.mockResolvedValue({ commits: [], hasMore: false });

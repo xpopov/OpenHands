@@ -54,26 +54,31 @@ describe("AgentServerGitService", () => {
       ).rejects.toThrow("Invalid response from runtime");
     });
 
-    test("passes conversation URL and session key to the runtime workspace", async () => {
-      mockGitChanges.mockResolvedValue([]);
+    test.each([undefined, "HEAD"])(
+      "passes runtime credentials and comparison ref %s",
+      async (baseRef) => {
+        mockGitChanges.mockResolvedValue([]);
 
-      await AgentServerGitService.getGitChanges(
-        "123",
-        "http://localhost:3000/api/conversations/123",
-        "my-session-key",
-        "/workspace/project",
-      );
+        await AgentServerGitService.getGitChanges(
+          "123",
+          "http://localhost:3000/api/conversations/123",
+          "my-session-key",
+          "/workspace/project",
+          baseRef,
+        );
 
-      expect(RemoteWorkspace).toHaveBeenCalledWith({
-        conversationId: "123",
-        host: "http://localhost:3000",
-        apiKey: "my-session-key",
-        workingDir: "workspace/project",
-      });
-      // No `ref`: the server auto-detects the base so committed (and
-      // pushed) changes stay visible.
-      expect(mockGitChanges).toHaveBeenCalledWith("/workspace/project");
-    });
+        expect(RemoteWorkspace).toHaveBeenCalledWith({
+          conversationId: "123",
+          host: "http://localhost:3000",
+          apiKey: "my-session-key",
+          workingDir: "workspace/project",
+        });
+        expect(mockGitChanges).toHaveBeenCalledWith(
+          "/workspace/project",
+          ...(baseRef ? [{ ref: baseRef }] : []),
+        );
+      },
+    );
 
     test("preserves slashes in path when using workspace helper", async () => {
       mockGitChanges.mockResolvedValue([]);
@@ -114,27 +119,34 @@ describe("AgentServerGitService", () => {
   });
 
   describe("getGitChangeDiff", () => {
-    test("passes conversation URL and path to runtime workspace diff helper", async () => {
-      mockGitDiff.mockResolvedValue({
-        diff: "--- a/file.ts\n+++ b/file.ts\n...",
-      });
+    test.each([undefined, "HEAD"])(
+      "passes runtime credentials and diff ref %s",
+      async (baseRef) => {
+        mockGitDiff.mockResolvedValue({
+          diff: "--- a/file.ts\n+++ b/file.ts\n...",
+        });
 
-      await AgentServerGitService.getGitChangeDiff(
-        "123",
-        "http://localhost:3000/api/conversations/123",
-        "test-api-key",
-        "/workspace/project/file.ts",
-      );
+        await AgentServerGitService.getGitChangeDiff(
+          "123",
+          "http://localhost:3000/api/conversations/123",
+          "test-api-key",
+          "/workspace/project/file.ts",
+          undefined,
+          baseRef,
+        );
 
-      expect(RemoteWorkspace).toHaveBeenCalledWith({
-        conversationId: "123",
-        host: "http://localhost:3000",
-        apiKey: "test-api-key",
-        workingDir: "workspace/project",
-      });
-      // No `ref`: must match getGitChanges' auto-detected base.
-      expect(mockGitDiff).toHaveBeenCalledWith("/workspace/project/file.ts");
-    });
+        expect(RemoteWorkspace).toHaveBeenCalledWith({
+          conversationId: "123",
+          host: "http://localhost:3000",
+          apiKey: "test-api-key",
+          workingDir: "workspace/project",
+        });
+        expect(mockGitDiff).toHaveBeenCalledWith(
+          "/workspace/project/file.ts",
+          ...(baseRef ? [{ ref: baseRef }] : []),
+        );
+      },
+    );
 
     test("preserves slashes in file path when using workspace helper", async () => {
       mockGitDiff.mockResolvedValue({ diff: "diff content" });
@@ -312,34 +324,38 @@ describe("AgentServerGitService", () => {
     });
 
     describe("getGitChanges", () => {
-      test("fetches changes via the cloud app-conversations git endpoint and maps statuses", async () => {
-        // Arrange
-        vi.mocked(callCloudProxy).mockResolvedValue([
-          { status: "ADDED", path: "new-file.ts" },
-          { status: "UPDATED", path: "changed-file.ts" },
-        ]);
+      test.each([undefined, "HEAD"])(
+        "fetches cloud changes with comparison ref %s and maps statuses",
+        async (baseRef) => {
+          // Arrange
+          vi.mocked(callCloudProxy).mockResolvedValue([
+            { status: "ADDED", path: "new-file.ts" },
+            { status: "UPDATED", path: "changed-file.ts" },
+          ]);
 
-        // Act
-        const result = await AgentServerGitService.getGitChanges(
-          "conv-1",
-          runtimeConversationUrl,
-          "session-key",
-          "workspace/project",
-        );
+          // Act
+          const result = await AgentServerGitService.getGitChanges(
+            "conv-1",
+            runtimeConversationUrl,
+            "session-key",
+            "workspace/project",
+            baseRef,
+          );
 
-        // Assert — addressed by conversation id on the cloud API itself
-        // (no hostOverride / session-api-key runtime hop), with the
-        // relative git path normalized to an absolute runtime path.
-        expect(callCloudProxy).toHaveBeenCalledWith({
-          backend: cloudBackend,
-          method: "GET",
-          path: "/api/v1/app-conversations/conv-1/git/changes?path=%2Fworkspace%2Fproject",
-        });
-        expect(result).toEqual([
-          { status: "A", path: "new-file.ts" },
-          { status: "M", path: "changed-file.ts" },
-        ]);
-      });
+          // Assert — addressed by conversation id on the cloud API itself
+          // (no hostOverride / session-api-key runtime hop), with the
+          // relative git path normalized to an absolute runtime path.
+          expect(callCloudProxy).toHaveBeenCalledWith({
+            backend: cloudBackend,
+            method: "GET",
+            path: `/api/v1/app-conversations/conv-1/git/changes?path=%2Fworkspace%2Fproject${baseRef ? `&ref=${baseRef}` : ""}`,
+          });
+          expect(result).toEqual([
+            { status: "A", path: "new-file.ts" },
+            { status: "M", path: "changed-file.ts" },
+          ]);
+        },
+      );
 
       test("throws when the cloud endpoint returns a non-array response", async () => {
         // Arrange — a dead runtime can surface as a non-JSON-array body.
@@ -360,32 +376,37 @@ describe("AgentServerGitService", () => {
     });
 
     describe("getGitChangeDiff", () => {
-      test("fetches the diff via the cloud app-conversations git endpoint", async () => {
-        // Arrange
-        vi.mocked(callCloudProxy).mockResolvedValue({
-          original: "old content",
-          modified: "new content",
-        });
+      test.each([undefined, "HEAD"])(
+        "fetches cloud diffs with comparison ref %s",
+        async (baseRef) => {
+          // Arrange
+          vi.mocked(callCloudProxy).mockResolvedValue({
+            original: "old content",
+            modified: "new content",
+          });
 
-        // Act
-        const result = await AgentServerGitService.getGitChangeDiff(
-          "conv-1",
-          runtimeConversationUrl,
-          "session-key",
-          "/workspace/project/src/file.ts",
-        );
+          // Act
+          const result = await AgentServerGitService.getGitChangeDiff(
+            "conv-1",
+            runtimeConversationUrl,
+            "session-key",
+            "/workspace/project/src/file.ts",
+            undefined,
+            baseRef,
+          );
 
-        // Assert
-        expect(callCloudProxy).toHaveBeenCalledWith({
-          backend: cloudBackend,
-          method: "GET",
-          path: "/api/v1/app-conversations/conv-1/git/diff?path=%2Fworkspace%2Fproject%2Fsrc%2Ffile.ts",
-        });
-        expect(result).toEqual({
-          original: "old content",
-          modified: "new content",
-        });
-      });
+          // Assert
+          expect(callCloudProxy).toHaveBeenCalledWith({
+            backend: cloudBackend,
+            method: "GET",
+            path: `/api/v1/app-conversations/conv-1/git/diff?path=%2Fworkspace%2Fproject%2Fsrc%2Ffile.ts${baseRef ? `&ref=${baseRef}` : ""}`,
+          });
+          expect(result).toEqual({
+            original: "old content",
+            modified: "new content",
+          });
+        },
+      );
     });
 
     describe("getGitCommits", () => {

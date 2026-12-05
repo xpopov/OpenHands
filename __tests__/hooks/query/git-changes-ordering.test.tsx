@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import AgentServerGitService from "#/api/git-service/agent-server-git-service.api";
 import type { GitChange } from "#/api/open-hands.types";
 import type { AppConversation } from "#/api/conversation-service/agent-server-conversation-service.types";
+import { useUnifiedGitDiff } from "#/hooks/query/use-unified-git-diff";
 import { useUnifiedGetGitChanges } from "#/hooks/query/use-unified-get-git-changes";
 
 const mocks = vi.hoisted(() => ({
@@ -101,6 +102,92 @@ function prepareHook(
 }
 
 describe("git change loading and ordering", () => {
+  it("isolates HEAD changes from branch changes and refreshes both after a commit", async () => {
+    const committedChange = makeChange("committed.ts");
+    const pendingChange = makeChange("pending.ts");
+    const { queryClient, wrapper } = prepareHook();
+    let hasPendingChange = true;
+    getGitChanges.mockImplementation(
+      async (_id, _url, _key, _path, baseRef) => {
+        if (baseRef === "HEAD") return hasPendingChange ? [pendingChange] : [];
+        return [committedChange, pendingChange];
+      },
+    );
+
+    const { result } = renderHook(
+      () => ({
+        branch: useUnifiedGetGitChanges(),
+        uncommitted: useUnifiedGetGitChanges("HEAD"),
+      }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.branch.data).toEqual([
+        committedChange,
+        pendingChange,
+      ]);
+      expect(result.current.uncommitted.data).toEqual([pendingChange]);
+    });
+
+    hasPendingChange = false;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["file_changes"] });
+    });
+
+    await waitFor(() => expect(result.current.uncommitted.data).toEqual([]));
+    expect(result.current.branch.data).toEqual([
+      committedChange,
+      pendingChange,
+    ]);
+  });
+
+  it("isolates HEAD file diffs from branch-wide and immutable commit diffs", async () => {
+    const { queryClient, wrapper } = prepareHook();
+    const getDiff = vi.spyOn(AgentServerGitService, "getGitChangeDiff");
+    getDiff.mockImplementation(
+      async (_id, _url, _key, _path, commit, baseRef) => ({
+        original: commit ?? baseRef ?? "branch base",
+        modified: "working copy",
+      }),
+    );
+    const config = {
+      filePath: "pending.ts",
+      type: "M" as const,
+      enabled: true,
+    };
+
+    try {
+      const { result } = renderHook(
+        () => ({
+          branch: useUnifiedGitDiff(config),
+          uncommitted: useUnifiedGitDiff({ ...config, baseRef: "HEAD" }),
+          commit: useUnifiedGitDiff({ ...config, commit: "abc123" }),
+        }),
+        { wrapper },
+      );
+
+      await waitFor(() => {
+        expect(result.current.branch.data?.original).toBe("branch base");
+        expect(result.current.uncommitted.data?.original).toBe("HEAD");
+        expect(result.current.commit.data?.original).toBe("abc123");
+      });
+      getDiff.mockClear();
+
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["file_diff"] });
+      });
+
+      expect(getDiff).toHaveBeenCalledTimes(2);
+      expect(getDiff.mock.calls.map((call) => call[4])).toEqual([
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      getDiff.mockRestore();
+    }
+  });
+
   it("loads the current workspace changes with runtime credentials", async () => {
     const changes = [
       makeChange("src/new-file.ts", "A"),
@@ -129,6 +216,7 @@ describe("git change loading and ordering", () => {
       "https://runtime.example.test/conversations/conversation-1",
       "session-key",
       "/workspace/agent-canvas",
+      undefined,
     );
   });
 
@@ -151,6 +239,7 @@ describe("git change loading and ordering", () => {
       expect.any(String),
       "session-key",
       "workspace/project/software-agent-sdk",
+      undefined,
     );
     expect(result.current.data).toEqual([]);
   });
@@ -169,6 +258,7 @@ describe("git change loading and ordering", () => {
       undefined,
       undefined,
       "workspace/project",
+      undefined,
     );
   });
 
@@ -191,6 +281,7 @@ describe("git change loading and ordering", () => {
       expect.any(String),
       "session-key",
       "workspace/project/openhands",
+      undefined,
     );
   });
 

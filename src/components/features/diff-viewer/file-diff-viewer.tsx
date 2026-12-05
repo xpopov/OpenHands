@@ -223,6 +223,7 @@ export interface FileDiffViewerProps {
    * commit mode (both sides come from git objects).
    */
   commit?: string;
+  baseRef?: string;
   /**
    * Controlled accordion open state. When omitted, the row manages its own
    * expand/collapse (used by unit tests and standalone embeds).
@@ -236,6 +237,7 @@ export function FileDiffViewer({
   path,
   type,
   commit,
+  baseRef,
   isExpanded: controlledExpanded,
   onToggle,
 }: FileDiffViewerProps) {
@@ -282,6 +284,7 @@ export function FileDiffViewer({
     type,
     enabled: !isCollapsed,
     commit,
+    baseRef,
   });
 
   const updateEditorHeight = React.useCallback(() => {
