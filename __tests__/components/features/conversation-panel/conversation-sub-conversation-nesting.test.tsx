@@ -8,7 +8,11 @@ import {
 } from "./conversation-panel-test-utils";
 import AgentServerConversationService from "#/api/conversation-service/agent-server-conversation-service.api";
 import { useConversationPanelPreferencesStore } from "#/stores/conversation-panel-preferences-store";
-import { nestSubConversations } from "#/components/features/conversation-panel/conversation-panel-list-helpers";
+import {
+  nestSubConversations,
+  resolveDisplayAncestors,
+  resolveDisplayParentConversationId,
+} from "#/components/features/conversation-panel/conversation-panel-list-helpers";
 
 const mockStopConversationMutate = vi.fn();
 vi.mock("#/hooks/mutation/use-unified-stop-conversation", () => ({
@@ -114,6 +118,106 @@ describe("nestSubConversations (unit)", () => {
     const rows = nestSubConversations([plain], "updated");
     expect(rows).toHaveLength(1);
     expect(rows[0]?.children).toEqual([]);
+  });
+
+  it("uses display_parent_conversation_id over parent_conversation_id and never falls back on explicit null", () => {
+    const runtimeParent = createMockConversation({ id: "runtime-parent" });
+    const displayParent = createMockConversation({ id: "display-parent" });
+    const moved = createMockConversation({
+      id: "moved",
+      parent_conversation_id: "runtime-parent",
+      display_parent_conversation_id: "display-parent",
+    });
+    const cleared = createMockConversation({
+      id: "cleared",
+      parent_conversation_id: "runtime-parent",
+      display_parent_conversation_id: null,
+    });
+    const legacy = createMockConversation({
+      id: "legacy",
+      parent_conversation_id: "runtime-parent",
+    });
+
+    expect(resolveDisplayParentConversationId(moved)).toBe("display-parent");
+    expect(resolveDisplayParentConversationId(cleared)).toBeNull();
+    expect(resolveDisplayParentConversationId(legacy)).toBe("runtime-parent");
+
+    const rows = nestSubConversations(
+      [runtimeParent, displayParent, moved, cleared, legacy],
+      "updated",
+    );
+    expect(rows.map((r) => r.conversation.id)).toEqual([
+      "runtime-parent",
+      "display-parent",
+      "cleared",
+    ]);
+    expect(
+      rows
+        .find((r) => r.conversation.id === "runtime-parent")
+        ?.children.map((c) => c.conversation.id),
+    ).toEqual(["legacy"]);
+    expect(
+      rows
+        .find((r) => r.conversation.id === "display-parent")
+        ?.children.map((c) => c.conversation.id),
+    ).toEqual(["moved"]);
+  });
+
+  it("renders pure cycles and cyclic components beside valid roots without looping or losing rows", () => {
+    const validRoot = createMockConversation({ id: "valid-root" });
+    const validChild = createMockConversation({
+      id: "valid-child",
+      display_parent_conversation_id: "valid-root",
+    });
+    const cycleA = createMockConversation({
+      id: "cycle-a",
+      display_parent_conversation_id: "cycle-b",
+    });
+    const cycleB = createMockConversation({
+      id: "cycle-b",
+      display_parent_conversation_id: "cycle-a",
+    });
+
+    const mixedRows = nestSubConversations(
+      [validRoot, validChild, cycleA, cycleB],
+      "updated",
+    );
+    const collectIds = (list: typeof mixedRows): string[] =>
+      list.flatMap((r) => [r.conversation.id, ...collectIds(r.children)]);
+    expect(collectIds(mixedRows).sort()).toEqual([
+      "cycle-a",
+      "cycle-b",
+      "valid-child",
+      "valid-root",
+    ]);
+
+    const pureRows = nestSubConversations([cycleA, cycleB], "updated");
+    expect(collectIds(pureRows).sort()).toEqual(["cycle-a", "cycle-b"]);
+
+    const byId = new Map(
+      [validRoot, validChild, cycleA, cycleB].map((c) => [c.id, c]),
+    );
+    expect(resolveDisplayAncestors(byId, "cycle-a")).toEqual({
+      rootId: "cycle-b",
+      ancestorIds: ["cycle-b"],
+    });
+  });
+
+  it("keeps rows visible when display_parent_conversation_id points to a missing or deleted parent", () => {
+    const orphan = createMockConversation({
+      id: "orphan-display",
+      parent_conversation_id: "loaded-runtime-parent",
+      display_parent_conversation_id: "deleted-or-unloaded-parent",
+    });
+    const runtimeParent = createMockConversation({
+      id: "loaded-runtime-parent",
+    });
+
+    const rows = nestSubConversations([orphan, runtimeParent], "updated");
+    expect(rows.map((r) => r.conversation.id)).toEqual([
+      "orphan-display",
+      "loaded-runtime-parent",
+    ]);
   });
 });
 
@@ -443,5 +547,60 @@ describe("ConversationPanel sub-conversation nesting (active child preview)", ()
 
     const row = await within(folder).findByTestId("sub-conversation-row");
     expect(row).toHaveAttribute("data-conversation-id", "active-child");
+  });
+});
+
+describe("ConversationPanel display_parent_conversation_id cross-folder and active ancestor behavior", () => {
+  setupConversationPanelTest();
+
+  it("nests cross-folder display children and expands active ancestors via display_parent_conversation_id", async () => {
+    useConversationPanelPreferencesStore.setState({
+      organizeMode: "grouped",
+      groupFolderOrder: [],
+    });
+    const displayParent = createMockConversation({
+      id: "display-root",
+      title: "Display Root",
+      selected_workspace: "/workspace/alpha",
+    });
+    const runtimeParent = createMockConversation({
+      id: "runtime-parent",
+      title: "Runtime Parent",
+      selected_workspace: "/workspace/beta",
+    });
+    const activeChild = createMockConversation({
+      id: "active-display-child",
+      title: "Active Display Child",
+      parent_conversation_id: "runtime-parent",
+      display_parent_conversation_id: "display-root",
+      selected_workspace: "/workspace/beta",
+    });
+    vi.spyOn(
+      AgentServerConversationService,
+      "searchConversations",
+    ).mockResolvedValue({
+      items: [displayParent, runtimeParent, activeChild],
+      next_page_id: null,
+    });
+    renderConversationPanel({
+      navigation: { conversationId: "active-display-child" },
+    });
+
+    const alphaFolder = await screen.findByTestId(
+      "thread-folder-ws--workspace-alpha",
+    );
+    const nestedRow = await within(alphaFolder).findByTestId(
+      "sub-conversation-row",
+    );
+    expect(nestedRow).toHaveAttribute(
+      "data-conversation-id",
+      "active-display-child",
+    );
+    const betaFolder = await screen.findByTestId(
+      "thread-folder-ws--workspace-beta",
+    );
+    expect(
+      within(betaFolder).queryByText("Active Display Child"),
+    ).not.toBeInTheDocument();
   });
 });

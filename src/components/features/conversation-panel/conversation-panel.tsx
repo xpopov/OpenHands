@@ -74,6 +74,7 @@ import {
   nestSubConversations,
   OLDER_CONVERSATION_CUTOFF_MS,
   partitionByCutoff,
+  resolveDisplayAncestors,
   resolvePinnedConversations,
   sortConversationsByField,
   type ConversationGroupLaunch,
@@ -454,17 +455,8 @@ export function ConversationPanel({
     const conversationsById = new Map(
       conversations.map((conversation) => [conversation.id, conversation]),
     );
-    let rootId = currentConversationId;
-    const seen = new Set([rootId]);
-    let parentId =
-      conversationsById.get(rootId)?.parent_conversation_id ?? null;
-    while (parentId && conversationsById.has(parentId) && !seen.has(parentId)) {
-      seen.add(parentId);
-      rootId = parentId;
-      parentId =
-        conversationsById.get(parentId)?.parent_conversation_id ?? null;
-    }
-    return rootId;
+    return resolveDisplayAncestors(conversationsById, currentConversationId)
+      .rootId;
   }, [conversations, currentConversationId]);
 
   // Never hide the thread the user is currently reading: when the active
@@ -478,16 +470,10 @@ export function ConversationPanel({
     const conversationsById = new Map(
       conversations.map((conversation) => [conversation.id, conversation]),
     );
-    const activeConversation = conversationsById.get(currentConversationId);
-    const ancestorIds: string[] = [];
-    const seen = new Set<string>();
-    let parentId = activeConversation?.parent_conversation_id ?? null;
-    while (parentId && conversationsById.has(parentId) && !seen.has(parentId)) {
-      seen.add(parentId);
-      ancestorIds.push(parentId);
-      parentId =
-        conversationsById.get(parentId)?.parent_conversation_id ?? null;
-    }
+    const { ancestorIds } = resolveDisplayAncestors(
+      conversationsById,
+      currentConversationId,
+    );
     if (ancestorIds.length === 0) {
       return;
     }
