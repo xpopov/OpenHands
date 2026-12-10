@@ -266,6 +266,12 @@ export interface AppConversation {
    * conversations from the list server-side).
    */
   parent_conversation_id?: string | null;
+  /**
+   * Mutable display-only parent link for sidebar grouping. ``undefined`` when
+   * omitted by older servers, ``null`` when explicitly placed at top level,
+   * or a parent conversation UUID.
+   */
+  display_parent_conversation_id?: string | null;
 }
 
 export interface AppConversationPage {

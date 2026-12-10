@@ -32,11 +32,23 @@ export const AGENT_SERVER_UNKNOWN_VERSION_ERROR_CODE =
  */
 export const INVALID_BACKEND_API_KEY_ERROR = "Invalid API key";
 
+export const DISPLAY_PARENT_CONVERSATION_CAPABILITY =
+  "display_parent_conversation_id_v1";
+
 export interface AgentServerInfo extends BaseServerInfo {
   sdk_version?: string;
   runtime_services?: unknown;
   execution_runtime?: "local" | "docker";
   available_conversation_runtimes?: ("local" | "docker")[];
+}
+
+export function supportsDisplayParentGrouping(
+  serverInfo: AgentServerInfo | null | undefined,
+): boolean {
+  return (
+    Array.isArray(serverInfo?.capabilities) &&
+    serverInfo.capabilities.includes(DISPLAY_PARENT_CONVERSATION_CAPABILITY)
+  );
 }
 
 let cachedAgentServerInfo: AgentServerInfo | null = null;

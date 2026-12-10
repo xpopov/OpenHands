@@ -184,6 +184,12 @@ export interface DirectConversationInfo {
    * (Cloud excludes child conversations from the list server-side).
    */
   parent_conversation_id?: string | null;
+  /**
+   * Mutable display-only parent link. Preserves tri-state semantics:
+   * omitted (`undefined`) when the server does not carry the field,
+   * `null` for explicit top-level placement, or a parent conversation UUID.
+   */
+  display_parent_conversation_id?: string | null;
 }
 
 // Falls back to the same default the code agent uses when the user has not
@@ -526,6 +532,13 @@ export function toAppConversation(
     public: false,
     sub_conversation_ids: info.sub_conversation_ids ?? [],
     parent_conversation_id: info.parent_conversation_id ?? null,
+    ...("display_parent_conversation_id" in info &&
+    info.display_parent_conversation_id !== undefined
+      ? {
+          display_parent_conversation_id:
+            info.display_parent_conversation_id ?? null,
+        }
+      : {}),
   };
 }
 
@@ -1113,6 +1126,7 @@ type StartConversationPayloadBase = Record<string, unknown> & {
   secrets_encrypted?: true;
   conversation_id?: string;
   parent_conversation_id?: string;
+  display_parent_conversation_id?: string | null;
   secrets?: Record<string, LookupSecret>;
   tags?: Record<string, string>;
   client_tools: ClientToolSpec[];
@@ -1162,6 +1176,7 @@ export interface StartConversationOptions {
   // conversation's requested `workspace.working_dir` (software-agent-sdk
   // #4188, agent-server >= 1.37.1); older servers ignore the field.
   parentConversationId?: string;
+  displayParentConversationId?: string | null;
   workingDir?: string;
   worktree?: boolean;
   encryptedConversationSettings?: Record<string, SettingsValue>;
@@ -1340,6 +1355,11 @@ export function buildStartConversationRequest(
 
   if (options.parentConversationId) {
     payload.parent_conversation_id = options.parentConversationId;
+  }
+
+  if (options.displayParentConversationId !== undefined) {
+    payload.display_parent_conversation_id =
+      options.displayParentConversationId;
   }
 
   const securityAnalyzer =
@@ -1704,6 +1724,7 @@ export async function buildStartConversationRequestWithEncryptedSettings(options
   plugins?: PluginSpec[];
   conversationId?: string;
   parentConversationId?: string;
+  displayParentConversationId?: string | null;
   workingDir?: string;
   /** Workspace root for the hooks lookup, not the per-conversation `workingDir` (#16907). */
   hooksProjectDir?: string | null;

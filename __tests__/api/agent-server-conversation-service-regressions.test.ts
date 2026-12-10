@@ -854,5 +854,147 @@ describe("AgentServerConversationService", () => {
 
       expect(conversation?.tags).toBeNull();
     });
+
+    it("preserves display_parent_conversation_id absence vs null vs UUID across searchConversations", async () => {
+      const searchSpy = vi.fn().mockResolvedValue({
+        items: [
+          {
+            id: "old-server",
+            created_at: "2024-01-01",
+            updated_at: "2024-01-01",
+            parent_conversation_id: "runtime-p",
+          },
+          {
+            id: "explicit-null",
+            created_at: "2024-01-01",
+            updated_at: "2024-01-01",
+            parent_conversation_id: "runtime-p",
+            display_parent_conversation_id: null,
+          },
+          {
+            id: "explicit-uuid",
+            created_at: "2024-01-01",
+            updated_at: "2024-01-01",
+            parent_conversation_id: null,
+            display_parent_conversation_id: "display-p",
+          },
+        ],
+        next_page_id: null,
+      });
+      mockConversationClient.mockReturnValue({
+        searchConversations: searchSpy,
+      });
+
+      const result =
+        await AgentServerConversationService.searchConversations(10);
+
+      expect("display_parent_conversation_id" in result.items[0]!).toBe(false);
+      expect(result.items[0]?.parent_conversation_id).toBe("runtime-p");
+      expect("display_parent_conversation_id" in result.items[1]!).toBe(true);
+      expect(result.items[1]?.display_parent_conversation_id).toBeNull();
+      expect(result.items[2]?.display_parent_conversation_id).toBe("display-p");
+    });
+
+    it("rejects displayParentConversationId create when capability is absent", async () => {
+      mockGetServerInfo.mockResolvedValue({
+        version: "1.54.0",
+        capabilities: [],
+      });
+      await expect(
+        AgentServerConversationService.createConversation({
+          agentProfileId: "profile-1",
+          displayParentConversationId: "parent-uuid",
+        }),
+      ).rejects.toMatchObject({ code: "unsupported" });
+    });
+
+    it("updates display_parent_conversation_id when capable and confirms committed value", async () => {
+      mockGetServerInfo.mockResolvedValue({
+        version: "1.66.0",
+        capabilities: ["display_parent_conversation_id_v1"],
+      });
+      const updateSpy = vi.fn().mockResolvedValue({ id: "conv-1" });
+      const getConversationsSpy = vi.fn().mockResolvedValue([
+        {
+          id: "conv-1",
+          created_at: "2024-01-01",
+          updated_at: "2024-01-01",
+          display_parent_conversation_id: "parent-2",
+        },
+      ]);
+      mockConversationClient.mockReturnValue({
+        updateConversation: updateSpy,
+        getConversations: getConversationsSpy,
+      });
+
+      const updated =
+        await AgentServerConversationService.updateDisplayParentConversationId(
+          "conv-1",
+          "parent-2",
+        );
+
+      expect(updateSpy).toHaveBeenCalledWith("conv-1", {
+        display_parent_conversation_id: "parent-2",
+      });
+      expect(updated.display_parent_conversation_id).toBe("parent-2");
+    });
+
+    it("rejects updateDisplayParentConversationId when capability is absent", async () => {
+      mockGetServerInfo.mockResolvedValue({
+        version: "1.66.0",
+        capabilities: [],
+      });
+      await expect(
+        AgentServerConversationService.updateDisplayParentConversationId(
+          "conv-1",
+          "parent-2",
+        ),
+      ).rejects.toMatchObject({ code: "unsupported" });
+    });
+
+    it("maps 404, 409, and 503 on updateDisplayParentConversationId and fails if server does not confirm committed value", async () => {
+      const { HttpError } = await import("@openhands/typescript-client");
+      mockGetServerInfo.mockResolvedValue({
+        version: "1.66.0",
+        capabilities: ["display_parent_conversation_id_v1"],
+      });
+
+      for (const [status, code] of [
+        [404, "not_found"],
+        [409, "conflict"],
+        [422, "unprocessable"],
+        [503, "unavailable"],
+      ] as const) {
+        mockConversationClient.mockReturnValue({
+          updateConversation: vi
+            .fn()
+            .mockRejectedValue(new HttpError(status, "err", {})),
+        });
+        await expect(
+          AgentServerConversationService.updateDisplayParentConversationId(
+            "conv-1",
+            "parent-2",
+          ),
+        ).rejects.toMatchObject({ code, status });
+      }
+
+      mockConversationClient.mockReturnValue({
+        updateConversation: vi.fn().mockResolvedValue({ id: "conv-1" }),
+        getConversations: vi.fn().mockResolvedValue([
+          {
+            id: "conv-1",
+            created_at: "2024-01-01",
+            updated_at: "2024-01-01",
+            display_parent_conversation_id: "other-parent",
+          },
+        ]),
+      });
+      await expect(
+        AgentServerConversationService.updateDisplayParentConversationId(
+          "conv-1",
+          "parent-2",
+        ),
+      ).rejects.toMatchObject({ code: "unconfirmed" });
+    });
   });
 });

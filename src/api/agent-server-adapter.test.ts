@@ -668,4 +668,63 @@ describe("buildStartConversationRequest — agentProfileId path", () => {
       [CLIENT_SOURCE_TAG_KEY]: AGENT_CANVAS_SOURCE,
     });
   });
+
+  it("preserves display_parent_conversation_id absence vs null vs UUID in toConversationPage and buildStartConversationRequest", () => {
+    const page = toConversationPage({
+      items: [
+        {
+          id: "legacy-absent",
+          created_at: "2024-01-01T00:00:00.000Z",
+          updated_at: "2024-01-01T00:00:00.000Z",
+          parent_conversation_id: "runtime-parent",
+        },
+        {
+          id: "explicit-null",
+          created_at: "2024-01-01T00:00:00.000Z",
+          updated_at: "2024-01-01T00:00:00.000Z",
+          parent_conversation_id: "runtime-parent",
+          display_parent_conversation_id: null,
+        },
+        {
+          id: "explicit-uuid",
+          created_at: "2024-01-01T00:00:00.000Z",
+          updated_at: "2024-01-01T00:00:00.000Z",
+          parent_conversation_id: "runtime-parent",
+          display_parent_conversation_id: "display-parent-1",
+        },
+      ],
+    });
+
+    expect("display_parent_conversation_id" in page.items[0]!).toBe(false);
+    expect(page.items[0]!.parent_conversation_id).toBe("runtime-parent");
+
+    expect("display_parent_conversation_id" in page.items[1]!).toBe(true);
+    expect(page.items[1]!.display_parent_conversation_id).toBeNull();
+    expect(page.items[1]!.parent_conversation_id).toBe("runtime-parent");
+
+    expect(page.items[2]!.display_parent_conversation_id).toBe(
+      "display-parent-1",
+    );
+
+    const omittedPayload = buildStartConversationRequest({
+      settings: makeSettings({ agent_kind: "openhands" }),
+      agentProfileId: "profile-xyz",
+    });
+    expect("display_parent_conversation_id" in omittedPayload).toBe(false);
+
+    const nullPayload = buildStartConversationRequest({
+      settings: makeSettings({ agent_kind: "openhands" }),
+      agentProfileId: "profile-xyz",
+      displayParentConversationId: null,
+    });
+    expect("display_parent_conversation_id" in nullPayload).toBe(true);
+    expect(nullPayload.display_parent_conversation_id).toBeNull();
+
+    const uuidPayload = buildStartConversationRequest({
+      settings: makeSettings({ agent_kind: "openhands" }),
+      agentProfileId: "profile-xyz",
+      displayParentConversationId: "display-parent-1",
+    });
+    expect(uuidPayload.display_parent_conversation_id).toBe("display-parent-1");
+  });
 });

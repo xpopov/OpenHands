@@ -40,6 +40,10 @@ import {
   resolveNewConversationWorkspace,
   supportsDockerWorktree,
 } from "../conversation-workspace";
+import {
+  isSdkHttpStatusError,
+  supportsDisplayParentGrouping,
+} from "../agent-server-compatibility";
 import { displayErrorToast } from "#/utils/custom-toast-handlers";
 import HooksService from "../hooks-service";
 import type { Backend } from "../backend-registry/types";
@@ -168,6 +172,64 @@ const RUNTIME_REFUSAL_MESSAGE_KEYS: Record<RuntimePolicyRefusal, I18nKey> = {
   docker_worktree_needs_folder: I18nKey.HOME$DOCKER_WORKTREE_NEEDS_GIT,
   docker_worktree_needs_git: I18nKey.HOME$DOCKER_WORKTREE_NEEDS_GIT,
 };
+
+export type DisplayParentMutationErrorCode =
+  | "unsupported"
+  | "not_found"
+  | "conflict"
+  | "unprocessable"
+  | "unavailable"
+  | "unconfirmed";
+
+export class DisplayParentMutationError extends Error {
+  readonly code: DisplayParentMutationErrorCode;
+  readonly status?: number;
+
+  constructor(
+    code: DisplayParentMutationErrorCode,
+    message: string,
+    status?: number,
+  ) {
+    super(message);
+    this.name = "DisplayParentMutationError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function mapDisplayParentHttpError(
+  error: unknown,
+): DisplayParentMutationError | null {
+  if (isSdkHttpStatusError(error, 404)) {
+    return new DisplayParentMutationError(
+      "not_found",
+      "Target display parent or conversation was not found.",
+      404,
+    );
+  }
+  if (isSdkHttpStatusError(error, 409)) {
+    return new DisplayParentMutationError(
+      "conflict",
+      "Cannot update display parent due to a cycle or concurrent modification.",
+      409,
+    );
+  }
+  if (isSdkHttpStatusError(error, 422)) {
+    return new DisplayParentMutationError(
+      "unprocessable",
+      "Invalid display parent conversation ID.",
+      422,
+    );
+  }
+  if (isSdkHttpStatusError(error, 503)) {
+    return new DisplayParentMutationError(
+      "unavailable",
+      "Conversation display grouping service is temporarily unavailable.",
+      503,
+    );
+  }
+  return null;
+}
 
 function runtimePolicyError(
   refusal: RuntimePolicyRefusal,
@@ -588,6 +650,14 @@ function requireDirectConversationInfo(item: unknown): DirectConversationInfo {
       item.sub_conversation_ids,
     ),
     parent_conversation_id: stringOrNull(item.parent_conversation_id),
+    ...("display_parent_conversation_id" in item &&
+    item.display_parent_conversation_id !== undefined
+      ? {
+          display_parent_conversation_id: stringOrNull(
+            item.display_parent_conversation_id,
+          ),
+        }
+      : {}),
     // SDK-runtime ACP model fields (populated when the agent-server supports
     // ``ConversationInfo.current_model_*``). Consumed by the conversation
     // adapter to drive the per-card chip's model text. Older agent-servers
@@ -705,6 +775,7 @@ export interface CreateConversationOptions {
   workingDirOverride?: string;
   workspaceMode?: WorkspaceMode;
   parentConversationId?: string;
+  displayParentConversationId?: string | null;
   agentType?: "default" | "plan";
   sandboxId?: string;
   // The saved AgentProfile the server builds the agent from (#3727). Required
@@ -816,6 +887,7 @@ class AgentServerConversationService {
       workingDirOverride,
       workspaceMode,
       parentConversationId,
+      displayParentConversationId,
       agentType,
       sandboxId,
       agentProfileId,
@@ -919,6 +991,15 @@ class AgentServerConversationService {
     );
     const conversationId = randomUUID();
     const info = await requireConversationServerInfo();
+    if (
+      displayParentConversationId !== undefined &&
+      !supportsDisplayParentGrouping(info)
+    ) {
+      throw new DisplayParentMutationError(
+        "unsupported",
+        "This agent server does not support display_parent_conversation_id_v1.",
+      );
+    }
     const server = getServerRuntimes(info);
     const plan = requireRuntimePlan({
       requestedMode: workspaceMode,
@@ -959,6 +1040,7 @@ class AgentServerConversationService {
       // `workingDirOverride` (see `resolveConversationWorkingDir`). Servers
       // older than 1.37.1 ignore the field and create an unlinked conversation.
       parentConversationId,
+      displayParentConversationId,
       workingDir,
       hooksProjectDir,
       worktree: plan.worktree,
@@ -1002,15 +1084,37 @@ class AgentServerConversationService {
     }
 
     const telemetryDistinctId = await getTelemetryDistinctId();
-    const data = await new ConversationClient(
-      getAgentServerClientOptions({ timeout: CREATE_CONVERSATION_TIMEOUT_MS }),
-    ).createConversation<DirectConversationInfo>({
-      ...payload,
-      ...(plan.conversationRuntime
-        ? { conversation_runtime: plan.conversationRuntime }
-        : {}),
-      ...(telemetryDistinctId ? { user_id: telemetryDistinctId } : {}),
-    });
+    let data: DirectConversationInfo;
+    try {
+      data = await new ConversationClient(
+        getAgentServerClientOptions({
+          timeout: CREATE_CONVERSATION_TIMEOUT_MS,
+        }),
+      ).createConversation<DirectConversationInfo>({
+        ...payload,
+        ...(plan.conversationRuntime
+          ? { conversation_runtime: plan.conversationRuntime }
+          : {}),
+        ...(telemetryDistinctId ? { user_id: telemetryDistinctId } : {}),
+      });
+    } catch (error) {
+      if (displayParentConversationId !== undefined) {
+        const mapped = mapDisplayParentHttpError(error);
+        if (mapped) throw mapped;
+      }
+      throw error;
+    }
+    if (
+      displayParentConversationId !== undefined &&
+      (!("display_parent_conversation_id" in data) ||
+        (data.display_parent_conversation_id ?? null) !==
+          displayParentConversationId)
+    ) {
+      throw new DisplayParentMutationError(
+        "unconfirmed",
+        "Agent server did not confirm the requested display_parent_conversation_id.",
+      );
+    }
     const localBackend = getEffectiveLocalBackend();
     if (!localBackend) throw new NoBackendAvailableError();
 
@@ -1638,6 +1742,59 @@ class AgentServerConversationService {
       conversationId,
     ]);
     return requireAppConversation(conversation, conversationId);
+  }
+
+  /**
+   * Updates the mutable `display_parent_conversation_id` for sidebar grouping.
+   * Requires `display_parent_conversation_id_v1` capability, maps 404/409/503
+   * errors cleanly, and confirms the committed value from the server read-back.
+   */
+  static async updateDisplayParentConversationId(
+    conversationId: string,
+    displayParentConversationId: string | null,
+  ): Promise<AppConversation> {
+    if (getActiveBackend().backend.kind === "cloud") {
+      throw new DisplayParentMutationError(
+        "unsupported",
+        "Updating display_parent_conversation_id is not supported on cloud backends.",
+      );
+    }
+
+    const info = await requireConversationServerInfo();
+    if (!supportsDisplayParentGrouping(info)) {
+      throw new DisplayParentMutationError(
+        "unsupported",
+        "This agent server does not support display_parent_conversation_id_v1.",
+      );
+    }
+
+    try {
+      await new ConversationClient(
+        getAgentServerClientOptions(),
+      ).updateConversation(conversationId, {
+        display_parent_conversation_id: displayParentConversationId,
+      } as Record<string, unknown>);
+    } catch (error) {
+      const mapped = mapDisplayParentHttpError(error);
+      if (mapped) throw mapped;
+      throw error;
+    }
+
+    const [conversation] = await this.batchGetAppConversations([
+      conversationId,
+    ]);
+    const confirmed = requireAppConversation(conversation, conversationId);
+    if (
+      !("display_parent_conversation_id" in confirmed) ||
+      (confirmed.display_parent_conversation_id ?? null) !==
+        displayParentConversationId
+    ) {
+      throw new DisplayParentMutationError(
+        "unconfirmed",
+        "Agent server did not confirm the updated display_parent_conversation_id.",
+      );
+    }
+    return confirmed;
   }
 
   /**

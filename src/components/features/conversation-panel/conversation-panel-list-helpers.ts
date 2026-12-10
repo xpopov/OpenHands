@@ -445,14 +445,71 @@ export interface NestedConversationRow {
 }
 
 /**
+ * Resolves the effective display parent id for sidebar grouping, ancestor
+ * discovery, and auto-expansion.
+ *
+ * Tri-state contract:
+ * - `display_parent_conversation_id` present as string -> returns that UUID
+ * - `display_parent_conversation_id` present as `null` -> returns `null` (top-level; never falls back)
+ * - `display_parent_conversation_id` absent (`undefined`) -> falls back to `parent_conversation_id ?? null`
+ */
+export function resolveDisplayParentConversationId(
+  conversation: Pick<
+    AppConversation,
+    "display_parent_conversation_id" | "parent_conversation_id"
+  >,
+): string | null {
+  if (
+    "display_parent_conversation_id" in conversation &&
+    conversation.display_parent_conversation_id !== undefined
+  ) {
+    return conversation.display_parent_conversation_id;
+  }
+  return conversation.parent_conversation_id ?? null;
+}
+
+/**
+ * Walks loaded ancestors from `startConversationId` using the display-parent
+ * resolver, returning:
+ * - `rootId`: the highest reachable ancestor (or the first cycle entry before
+ *   revisiting a node, never looping infinitely)
+ * - `ancestorIds`: ordered from immediate parent up to `rootId` (excluding
+ *   `startConversationId` itself)
+ */
+export function resolveDisplayAncestors(
+  conversationsById: ReadonlyMap<string, AppConversation>,
+  startConversationId: string | null | undefined,
+): { rootId: string | null; ancestorIds: string[] } {
+  if (!startConversationId) {
+    return { rootId: null, ancestorIds: [] };
+  }
+  let rootId = startConversationId;
+  const ancestorIds: string[] = [];
+  const seen = new Set<string>([rootId]);
+  let parentId = conversationsById.has(rootId)
+    ? resolveDisplayParentConversationId(conversationsById.get(rootId)!)
+    : null;
+  while (parentId && conversationsById.has(parentId) && !seen.has(parentId)) {
+    seen.add(parentId);
+    ancestorIds.push(parentId);
+    rootId = parentId;
+    parentId = resolveDisplayParentConversationId(
+      conversationsById.get(parentId)!,
+    );
+  }
+  return { rootId, ancestorIds };
+}
+
+/**
  * Builds the parent → children rows for the conversation panel.
  *
- * A conversation is nested only when its server-owned
- * `parent_conversation_id` points at another conversation that is currently
- * loaded. Orphans (parent on a page that is not loaded yet) stay at the top
- * level, so pagination never makes a conversation silently disappear. Cycles
- * are defensive-only — the agent-server creates parents before children — and
- * fall back to a flat list rather than dropping rows.
+ * A conversation is nested only when its resolved display parent
+ * (`resolveDisplayParentConversationId`) points at another conversation that is
+ * currently loaded. Orphans (parent on a page that is not loaded yet, or
+ * missing/inaccessible/deleted) stay at the top level, so pagination or
+ * deleted targets never make a conversation silently disappear. Pure cycles and
+ * cyclic components beside valid roots break deterministically without
+ * infinite recursion or dropping rows.
  */
 export function nestSubConversations(
   conversations: readonly AppConversation[],
@@ -465,7 +522,7 @@ export function nestSubConversations(
   const topLevel: AppConversation[] = [];
 
   for (const conversation of conversations) {
-    const parentId = conversation.parent_conversation_id ?? null;
+    const parentId = resolveDisplayParentConversationId(conversation);
     if (parentId && parentId !== conversation.id && loadedIds.has(parentId)) {
       const siblings = childrenByParentId.get(parentId);
       if (siblings) {
@@ -478,24 +535,16 @@ export function nestSubConversations(
     }
   }
 
-  // Every row was treated as a child (a malformed cycle). Keep the list
-  // usable instead of rendering an empty panel.
-  if (topLevel.length === 0 && conversations.length > 0) {
-    return conversations.map((conversation) => ({
-      conversation,
-      children: [],
-    }));
-  }
+  const visited = new Set<string>();
 
   const buildRow = (
     conversation: AppConversation,
     ancestors: ReadonlySet<string>,
   ): NestedConversationRow | null => {
-    // A malformed parent cycle must not recurse forever. The repeated node is
-    // omitted from this branch; the cycle's entry point still renders once.
-    if (ancestors.has(conversation.id)) {
+    if (ancestors.has(conversation.id) || visited.has(conversation.id)) {
       return null;
     }
+    visited.add(conversation.id);
     const nextAncestors = new Set(ancestors).add(conversation.id);
     const children = sortConversationsByField(
       childrenByParentId.get(conversation.id) ?? [],
@@ -506,9 +555,24 @@ export function nestSubConversations(
     return { conversation, children };
   };
 
-  return topLevel
+  const rows: NestedConversationRow[] = topLevel
     .map((conversation) => buildRow(conversation, new Set()))
     .filter((row): row is NestedConversationRow => row !== null);
+
+  // Any remaining unvisited conversations belong to pure cycle components
+  // (no node in the component had an external/missing/null parent). Render
+  // each unvisited cycle component starting from its current order entry so
+  // neither pure cycles nor cyclic components beside valid roots lose rows.
+  for (const conversation of conversations) {
+    if (!visited.has(conversation.id)) {
+      const row = buildRow(conversation, new Set());
+      if (row) {
+        rows.push(row);
+      }
+    }
+  }
+
+  return rows;
 }
 
 function workspaceGroup(conversation: AppConversation): {
