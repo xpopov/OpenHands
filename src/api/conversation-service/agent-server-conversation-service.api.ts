@@ -174,7 +174,12 @@ const RUNTIME_REFUSAL_MESSAGE_KEYS: Record<RuntimePolicyRefusal, I18nKey> = {
 };
 
 export type DisplayParentMutationErrorCode =
-  "unsupported" | "not_found" | "conflict" | "unavailable" | "unconfirmed";
+  | "unsupported"
+  | "not_found"
+  | "conflict"
+  | "unprocessable"
+  | "unavailable"
+  | "unconfirmed";
 
 export class DisplayParentMutationError extends Error {
   readonly code: DisplayParentMutationErrorCode;
@@ -207,6 +212,13 @@ function mapDisplayParentHttpError(
       "conflict",
       "Cannot update display parent due to a cycle or concurrent modification.",
       409,
+    );
+  }
+  if (isSdkHttpStatusError(error, 422)) {
+    return new DisplayParentMutationError(
+      "unprocessable",
+      "Invalid display parent conversation ID.",
+      422,
     );
   }
   if (isSdkHttpStatusError(error, 503)) {

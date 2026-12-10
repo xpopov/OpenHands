@@ -962,6 +962,7 @@ describe("AgentServerConversationService", () => {
       for (const [status, code] of [
         [404, "not_found"],
         [409, "conflict"],
+        [422, "unprocessable"],
         [503, "unavailable"],
       ] as const) {
         mockConversationClient.mockReturnValue({
