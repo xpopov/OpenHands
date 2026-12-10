@@ -224,7 +224,7 @@ function mapDisplayParentHttpError(
   if (isSdkHttpStatusError(error, 503)) {
     return new DisplayParentMutationError(
       "unavailable",
-      "Conversation metadata authority is temporarily unavailable.",
+      "Conversation display grouping service is temporarily unavailable.",
       503,
     );
   }
